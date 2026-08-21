@@ -4,8 +4,10 @@ using SlideControl.Core.Models;
 namespace SlideControl.Core.Http;
 
 /// <summary>
-/// Everything the Slide local HTTP API offers, per the documented `/rpc/Slide.*`
-/// surface (see the project README for sources — no official docs exist yet).
+/// Everything this app calls on the Slide local HTTP API. No official docs exist
+/// for this API — see <c>openapi.yaml</c> at the repo root for every endpoint the
+/// firmware registers (not just the ones used here), with per-endpoint confidence
+/// notes.
 /// </summary>
 public interface ISlideClient
 {
@@ -28,12 +30,10 @@ public interface ISlideClient
     Task CalibrateAsync(SlideConnection connection, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// POST /rpc/Slide.TouchGo — toggle touch-go. Note the capitalization: the
-    /// reverse-engineered integrations this project cites document this as
-    /// <c>Slide.touchGo</c>, but that 404s against current firmware (confirmed via
-    /// <c>RPC.List</c>/<c>RPC.Describe</c> introspection against a real device) —
-    /// Mongoose RPC method names are case-sensitive, and the registered name is
-    /// <c>Slide.TouchGo</c>.
+    /// POST /rpc/Slide.TouchGo — toggle touch-go. Note the capitalization:
+    /// <c>Slide.touchGo</c> (lowercase t) 404s against current firmware — Mongoose
+    /// RPC method names are case-sensitive, and the registered name (confirmed via
+    /// <c>RPC.List</c> against a real device) is <c>Slide.TouchGo</c>.
     /// </summary>
     Task SetTouchGoAsync(SlideConnection connection, bool enabled, CancellationToken cancellationToken = default);
 
@@ -49,18 +49,18 @@ public interface ISlideClient
     /// <summary>
     /// POST /rpc/Slide.Config.WiFi — reconfigure the device's Wi-Fi. Destructive if the
     /// SSID/password are wrong: the device can drop off the network entirely. Same
-    /// capitalization gotcha as <see cref="SetTouchGoAsync"/>: cited integrations say
-    /// <c>Slide.Config.Wifi</c>, current firmware only registers <c>Slide.Config.WiFi</c>.
+    /// capitalization gotcha as <see cref="SetTouchGoAsync"/>: current firmware only
+    /// registers <c>Slide.Config.WiFi</c>, not <c>Slide.Config.Wifi</c>.
     /// </summary>
     Task SetWifiAsync(SlideConnection connection, string ssid, string password, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// POST /rpc/Slide.Get.Motor — the device's currently configured motor strength.
-    /// Undocumented (not in any of the reverse-engineered integrations this project's
-    /// README cites) — found via the firmware's Mongoose RPC.List/RPC.Describe
-    /// introspection. Not guaranteed to exist on every firmware version; callers
-    /// should treat a <see cref="SlideApiException"/> here as "not available on this
-    /// device" and degrade gracefully rather than surfacing a hard error.
+    /// Undocumented — found via the firmware's own Mongoose RPC.List/RPC.Describe
+    /// introspection; see <c>openapi.yaml</c>. Not guaranteed to exist on every
+    /// firmware version; callers should treat a <see cref="SlideApiException"/> here
+    /// as "not available on this device" and degrade gracefully rather than
+    /// surfacing a hard error.
     /// </summary>
     Task<SlideMotorConfig> GetMotorConfigAsync(SlideConnection connection, CancellationToken cancellationToken = default);
 

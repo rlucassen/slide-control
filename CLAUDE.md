@@ -6,9 +6,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A self-hosted C#/.NET (Blazor Server) web UI, packaged as a single Docker container,
 that controls ROBBshop "Slide" curtain motors (Innovation in Motion hardware) over
-their local HTTP API. No official API docs exist — the protocol was reconstructed
-from open-source integrations; see README.md's "Slide's local HTTP API" section for
-the endpoint table and sources.
+their local HTTP API. No official API docs exist for this API — see
+`openapi.yaml` at the repo root for every endpoint this app calls, with a
+per-endpoint confidence note (confirmed by observed traffic vs. inferred from the
+firmware's own introspection vs. an educated guess).
 
 Three-project solution:
 
@@ -50,9 +51,9 @@ dotnet ef migrations add <Name> --project src/SlideControl.Infrastructure --star
   digest challenge/retry round trip) against a fake `HttpMessageHandler` instead —
   keep new API calls covered the same way rather than assuming you can hit a real
   device.
-- **The cited reverse-engineered docs are wrong about two endpoint names on current
-  firmware**, and the local API's auth requirement isn't as uniform as the docs
-  imply — see the README's "Slide's local HTTP API" section, including how
+- **Endpoint names are case-sensitive on current firmware, and auth isn't uniformly
+  required** — see `openapi.yaml` for specifics (e.g. `Slide.TouchGo`/
+  `Slide.Config.WiFi`, not the lowercase-letter variants a naive guess might use).
   `Slide.Get.Motor` and `Sys.GetInfo`'s `wifi.ssid` were found via the firmware's own
   Mongoose `RPC.List`/`RPC.Describe` introspection rather than any published source.
   If a device call starts 404ing, re-run that introspection against the real device

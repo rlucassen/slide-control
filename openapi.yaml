@@ -1,0 +1,1681 @@
+openapi: 3.1.0
+info:
+  title: Slide local HTTP API
+  version: "1.0.0"
+  description: >-
+    Unofficial, reverse-engineered documentation of the local HTTP API exposed by
+    ROBBshop "Slide" curtain motors (Innovation in Motion hardware, running
+    Mongoose OS). Innovation in Motion has not published an API spec. Every
+    endpoint below is registered by real firmware (confirmed by calling
+    `POST /rpc/RPC.List`, which enumerates every handler the firmware registers),
+    and every request shape is the firmware's own reported argument format
+    (`POST /rpc/RPC.Describe` with `{"name": "..."}`, which returns a handler's
+    argument shape without invoking it). Confidence is noted per endpoint via
+    `x-confidence`:
+
+    - **confirmed** — request and response (or effect) both directly observed
+      against a real device.
+    - **inferred** — request shape is firmware-reported fact (`RPC.Describe`); the
+      purpose is this project's reasonably confident reading of the name/shape
+      (often a standard Mongoose OS library concept), but it wasn't invoked/
+      observed. Most of these are also destructive or risky enough
+      (`OTA.*`, `FS.*`, `Slide.FactoryReset`, `Wifi.SetupAP`/`SetupSTA`, etc.) that
+      this project deliberately hasn't tried them against real hardware.
+    - **guessed** — shape is firmware-reported fact, but at least one field's
+      exact effect, or the endpoint's overall purpose, is genuinely speculative.
+
+    Only 12 of the endpoints below (tag `slide-control-app`) are actually called
+    by this project's app; the rest are documented for completeness because the
+    firmware exposes them, not because anything here uses them.
+
+    The local API is off by default on the device — enable it by double-pressing
+    the reset button (LED blinks 5 times fast = on).
+externalDocs:
+  description: SlideControl source (client implementation, tests, redaction rules)
+  url: https://github.com/rlucassen/slide-control
+
+servers:
+  - url: http://{deviceIp}
+    description: A Slide device on the local network. Plain HTTP, port 80.
+    variables:
+      deviceIp:
+        default: 192.168.1.50
+
+security:
+  - slideDigest: []
+
+tags:
+  - name: slide-control-app
+    description: The 12 endpoints this project's app actually calls.
+  - name: motor
+    description: Position, movement, and motor tuning/calibration.
+  - name: routines
+    description: Scheduled automations (cron-style).
+  - name: device-config
+    description: Device identity, home location, HomeKit, presence.
+  - name: wifi
+    description: Wi-Fi station/AP configuration and scanning.
+  - name: system
+    description: Firmware/system diagnostics and control.
+  - name: ota
+    description: Over-the-air firmware update lifecycle.
+  - name: filesystem
+    description: Raw file access on the device's onboard filesystem.
+  - name: config-store
+    description: Generic Mongoose OS config-tree read/write (everything above is arguably a thin wrapper over this).
+  - name: rpc-framework
+    description: Mongoose RPC framework introspection/liveness (not Slide-specific).
+
+paths:
+  # ── Motor / position (slide-control-app) ──────────────────────────────
+  /rpc/Slide.GetInfo:
+    post:
+      operationId: getInfo
+      summary: Full device status
+      tags: [slide-control-app, motor]
+      x-confidence: confirmed
+      description: >-
+        Position, touch-go setting, and identity/firmware fields. This firmware
+        answers it without a digest challenge; other firmware versions have been
+        observed challenging for one — don't assume either behavior.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              description: >-
+                No body needed for an authenticated call. Some firmware hangs
+                waiting for request content on a truly bodyless POST when
+                unauthenticated (e.g. probing without a device code yet) — send
+                `{}` in that case.
+      responses:
+        "200":
+          description: Device status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlideInfo"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.SetPos:
+    post:
+      operationId: setPosition
+      summary: Move to a position
+      tags: [slide-control-app, motor]
+      x-confidence: confirmed
+      description: 0.0 = fully open, 1.0 = fully closed. Any value in between is a partial position.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pos]
+              properties:
+                pos:
+                  type: number
+                  minimum: 0.0
+                  maximum: 1.0
+      responses:
+        "200":
+          $ref: "#/components/responses/UnparsedOk"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.Stop:
+    post:
+      operationId: stop
+      summary: Stop mid-motion
+      tags: [slide-control-app, motor]
+      x-confidence: confirmed
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          $ref: "#/components/responses/UnparsedOk"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.Calibrate:
+    post:
+      operationId: calibrate
+      summary: Run the limit/motor calibration routine
+      tags: [slide-control-app, motor]
+      x-confidence: confirmed
+      description: >-
+        Takes no parameters — sweeps the curtain at full speed using whatever
+        `maxcurrent`/`calib_current` is currently persisted on the device (set via
+        `Slide.Config.Motor` beforehand if you want to change it first) and records
+        the position where sensed current exceeds `calib_current` as the physical
+        end-stop.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          $ref: "#/components/responses/UnparsedOk"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.TouchGo:
+    post:
+      operationId: setTouchGo
+      summary: Toggle touch-go (start a move by hand, motor finishes it)
+      tags: [slide-control-app, motor]
+      x-confidence: confirmed
+      description: >-
+        Method name is case-sensitive on current firmware — `Slide.touchGo`
+        (lowercase t) 404s; the registered name is `Slide.TouchGo`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [touch_go]
+              properties:
+                touch_go:
+                  type: boolean
+      responses:
+        "200":
+          $ref: "#/components/responses/UnparsedOk"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.Config.Motor:
+    post:
+      operationId: setMotorConfig
+      summary: Set motor strength (max current / calibration current)
+      tags: [slide-control-app, motor]
+      x-confidence: confirmed
+      description: >-
+        Sets the current ceiling used two ways: `maxcurrent` is the safety cutoff
+        during every normal move (Open/Close/Touch-Go) — trip it and the firmware
+        treats the curtain as blocked and stops the motor; `calib_current` is the
+        (lower) threshold `Slide.Calibrate` uses to detect the physical end-stop.
+        The unit these values are in (raw ADC counts vs. mA) is not confirmed —
+        only that larger means "tolerate more resistance before cutting power."
+        Innovation in Motion has not published a rated maximum; this project caps
+        both values (1500 / 1450 respectively) as its own conservative ceiling —
+        that cap is application-side, not a firmware-enforced limit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [maxcurrent, calib_current]
+              properties:
+                maxcurrent:
+                  type: integer
+                calib_current:
+                  type: integer
+      responses:
+        "200":
+          $ref: "#/components/responses/UnparsedOk"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.Get.Motor:
+    post:
+      operationId: getMotorConfig
+      summary: Currently configured motor strength
+      tags: [slide-control-app, motor]
+      x-confidence: confirmed
+      description: >-
+        Not guaranteed to exist on every firmware version — a 404/error here means
+        "not available," not a hard failure. See `Slide.Config.Motor` for what the
+        two fields mean.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Currently configured motor strength.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlideMotorConfig"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.GetEnc:
+    post:
+      operationId: getEncoder
+      summary: Raw motor-encoder tick counts
+      tags: [motor]
+      x-confidence: confirmed
+      description: >-
+        `open`/`close` read as the current tick count from each end; `max_open`/
+        `max_close` as the calibrated end-stop tick counts `Slide.Calibrate`
+        recorded — together the presumed basis for the `pos` fraction `Slide.GetInfo`
+        reports, though the exact formula isn't confirmed. Not used by this app.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Encoder tick counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  open: { type: integer }
+                  close: { type: integer }
+                  max_open: { type: integer }
+                  max_close: { type: integer }
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.SetEnc:
+    post:
+      operationId: setEncoder
+      summary: Overwrite the encoder calibration state directly
+      tags: [motor]
+      x-confidence: guessed
+      description: >-
+        Field names mirror `Slide.GetEnc`'s response, so this project's best guess
+        is that it writes the same four counters directly — effectively a manual
+        override of calibration without running `Slide.Calibrate`. Not invoked
+        against real hardware while writing this spec: doing so would overwrite
+        live calibration state on a real curtain if the guess is wrong.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                open: { type: integer }
+                max_open: { type: integer }
+                close: { type: integer }
+                max_close: { type: integer }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.Move:
+    post:
+      operationId: moveRaw
+      summary: Manual/raw motor drive (bypasses position control)
+      tags: [motor]
+      x-confidence: guessed
+      description: >-
+        `pwm` reads as motor drive strength (duty cycle) and `dir` as direction,
+        but the exact ranges/sign convention aren't confirmed. Not invoked against
+        real hardware while writing this spec — driving the motor directly,
+        outside the normal `Slide.SetPos`/calibrated-limits path, risks running
+        past the physical end-stop if the guess about ranges is wrong.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pwm: { type: integer }
+                dir: { type: integer }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  # ── Routines ────────────────────────────────────────────────────────
+  /rpc/Slide.Routine.List:
+    post:
+      operationId: listRoutines
+      summary: List scheduled automations
+      tags: [routines]
+      x-confidence: confirmed
+      description: >-
+        Each entry's `at` is a cron-style (or `@random:{...}`-wrapped cron range)
+        schedule expression, `action` names what to do (`set_pos` observed) and
+        `payload` is action-specific (for `set_pos`: `{pos, offset}`). Not used by
+        this app.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Array of configured routines.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: string }
+                    at: { type: string }
+                    enable: { type: boolean }
+                    action: { type: string }
+                    payload: { type: object, additionalProperties: true }
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.Routine.Get:
+    post:
+      operationId: getRoutine
+      summary: Fetch a single routine by id
+      tags: [routines]
+      x-confidence: inferred
+      description: Mirrors one entry of `Slide.Routine.List`'s response. Not invoked.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: string }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.Routine.Add:
+    post:
+      operationId: addRoutine
+      summary: Create a new scheduled routine
+      tags: [routines]
+      x-confidence: inferred
+      description: >-
+        Same shape as one `Slide.Routine.List` entry, minus `id` (presumably
+        assigned by the device). Not invoked — creates real device state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                at: { type: string }
+                enable: { type: boolean }
+                action: { type: string }
+                payload: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.Routine.Edit:
+    post:
+      operationId: editRoutine
+      summary: Modify an existing routine
+      tags: [routines]
+      x-confidence: inferred
+      description: Not invoked — mutates real device state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: string }
+                at: { type: string }
+                enable: { type: boolean }
+                action: { type: string }
+                payload: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.Routine.Remove:
+    post:
+      operationId: removeRoutine
+      summary: Delete a routine
+      tags: [routines]
+      x-confidence: inferred
+      description: Not invoked — destructive.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: string }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  # ── Device config / location / HomeKit / presence ──────────────────
+  /rpc/Slide.Config.Device:
+    post:
+      operationId: setDeviceConfig
+      summary: Set the device's display name and zone/room label
+      tags: [device-config]
+      x-confidence: inferred
+      description: Field names match `device_name`/`zone_name` in `Slide.GetInfo`. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                device_name: { type: string }
+                device_zone: { type: string }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.Config.WiFi:
+    post:
+      operationId: setWifi
+      summary: Reconfigure the device's Wi-Fi (Slide-specific wrapper)
+      tags: [slide-control-app, device-config]
+      x-confidence: confirmed
+      description: >-
+        Method name is case-sensitive on current firmware — `Slide.Config.Wifi`
+        (lowercase fi) 404s; the registered name is `Slide.Config.WiFi`. Destructive
+        if the SSID/password are wrong: the device can drop off the network
+        entirely and require a physical factory reset to recover. `Wifi.SetupSTA`
+        below is the generic Mongoose-framework equivalent with more options
+        (static IP); the relationship between the two hasn't been tested.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ssid, pass]
+              properties:
+                ssid:
+                  type: string
+                pass:
+                  type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/UnparsedOk"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.Get.Location:
+    post:
+      operationId: getLocation
+      summary: Configured home coordinates
+      tags: [slide-control-app, device-config]
+      x-confidence: confirmed
+      description: >-
+        Confirmed to return real latitude/longitude on live hardware. The
+        *purpose* (presumably sunrise/sunset-based routine scheduling, paired with
+        `Slide.Config.Location`) is this project's reading of the field names —
+        this app has never configured or exercised that automation feature, so
+        treat the "why" as inferred, not confirmed.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Configured coordinates, if any.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlideLocation"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.Config.Location:
+    post:
+      operationId: setLocation
+      summary: Set home coordinates
+      tags: [device-config]
+      x-confidence: inferred
+      description: Setter counterpart to `Slide.Get.Location`. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                latitude: { type: number }
+                longitude: { type: number }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.AtHome.Set:
+    post:
+      operationId: setAtHome
+      summary: Set presence ("at home") flag
+      tags: [device-config]
+      x-confidence: guessed
+      description: >-
+        Name suggests a presence/geofencing flag that routines could condition
+        on (e.g. suppress scheduled moves while away) — genuinely a guess, this
+        project doesn't use the routine/presence system. Not invoked.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [at_home]
+              properties:
+                at_home: { type: boolean }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.HomeKit:
+    post:
+      operationId: setHomeKitEnabled
+      summary: Enable/disable the HomeKit accessory integration
+      tags: [device-config]
+      x-confidence: inferred
+      description: Not invoked — would change real HomeKit availability.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [homekit_enabled]
+              properties:
+                homekit_enabled: { type: boolean }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/HAP.Reset:
+    post:
+      operationId: hapReset
+      summary: Reset HomeKit (HAP) server and/or pairing
+      tags: [device-config]
+      x-confidence: guessed
+      description: >-
+        `reset_server` presumably restarts the HAP accessory server; `reset_code`
+        presumably wipes the existing pairing/setup code — but which of the two
+        (or both) actually clears an existing iOS pairing isn't confirmed. Not
+        invoked — destructive to a real HomeKit pairing.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reset_server: { type: boolean }
+                reset_code: { type: boolean }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/HAP.Setup:
+    post:
+      operationId: hapSetup
+      summary: Provision a new HomeKit (HAP) pairing
+      tags: [device-config]
+      x-confidence: guessed
+      description: >-
+        Field names match HomeKit's SRP pairing terminology (`salt`/`verifier` =
+        SRP credentials, `code` = the 8-digit setup code, `uuid` = accessory id,
+        `token` = Apple MFi auth token) closely enough to be confident about
+        *what each field is*, but the overall call semantics (e.g. whether this
+        replaces or adds to an existing pairing) are a guess — not invoked, and
+        genuinely risky to a real HomeKit pairing if wrong.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code: { type: string }
+                id: { type: string }
+                salt: { type: string }
+                verifier: { type: string }
+                uuid: { type: string }
+                token: { type: string }
+                start_server: { type: boolean }
+                reset_server: { type: boolean }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.FactoryReset:
+    post:
+      operationId: factoryReset
+      summary: Factory-reset the device
+      tags: [device-config]
+      x-confidence: inferred
+      description: >-
+        Name is unambiguous; not invoked for the obvious reason (would wipe a
+        real device's config and pairing).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  # ── Wi-Fi (generic Mongoose framework) ─────────────────────────────
+  /rpc/Wifi.SetupSTA:
+    post:
+      operationId: wifiSetupSta
+      summary: Configure Wi-Fi station (client) mode
+      tags: [wifi]
+      x-confidence: inferred
+      description: >-
+        Standard Mongoose OS Wi-Fi service call — the generic counterpart to
+        `Slide.Config.WiFi`, with more options (static IP). Not invoked —
+        destructive if wrong, same risk as `Slide.Config.WiFi`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enable: { type: boolean }
+                ssid: { type: string }
+                pass: { type: string }
+                ip: { type: string }
+                netmask: { type: string }
+                gw: { type: string }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Wifi.SetupAP:
+    post:
+      operationId: wifiSetupAp
+      summary: Configure the device's own Wi-Fi access point
+      tags: [wifi]
+      x-confidence: inferred
+      description: >-
+        Standard Mongoose OS Wi-Fi service call — configures the fallback AP mode
+        used for initial/offline setup. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enable: { type: boolean }
+                ssid: { type: string }
+                pass: { type: string }
+                channel: { type: integer }
+                ip: { type: string }
+                netmask: { type: string }
+                gw: { type: string }
+                dhcp_start: { type: string }
+                dhcp_end: { type: string }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Wifi.Scan:
+    post:
+      operationId: wifiScan
+      summary: Scan for nearby Wi-Fi networks
+      tags: [wifi]
+      x-confidence: inferred
+      description: >-
+        Standard Mongoose OS Wi-Fi service call. Not invoked while writing this
+        spec, to avoid disturbing the live device's own Wi-Fi connection during
+        a scan.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  # ── System ──────────────────────────────────────────────────────────
+  /rpc/Sys.GetInfo:
+    post:
+      operationId: getSystemInfo
+      summary: Low-level firmware/system diagnostics
+      tags: [slide-control-app, system]
+      x-confidence: confirmed
+      description: >-
+        Generic Mongoose-framework system info, not Slide-specific. This app only
+        reads `fw_version` and `wifi.ssid`/`wifi.status`/`wifi.sta_ip`; the schema
+        below is the full field set observed live and includes several fields
+        (`ram_free`, `uptime`, etc.) this app doesn't use or model. Not guaranteed
+        identical on every firmware version.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Firmware/system diagnostics.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlideSystemInfo"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Slide.GetFirmware:
+    post:
+      operationId: getFirmwareInfo
+      summary: Firmware identification
+      tags: [slide-control-app, system]
+      x-confidence: confirmed
+      description: Not guaranteed to exist on every firmware version.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Firmware identification.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlideFirmwareInfo"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Sys.GetUID:
+    post:
+      operationId: getUid
+      summary: Device's Mongoose OS unique id
+      tags: [system]
+      x-confidence: confirmed
+      description: Standard Mongoose OS framework call. Not used by this app.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Device identity per the Mongoose OS runtime.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pid: { type: string }
+                  app: { type: string }
+                  uid: { type: string }
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Sys.SetDebug:
+    post:
+      operationId: setDebug
+      summary: Adjust runtime log verbosity / redirect logs
+      tags: [system]
+      x-confidence: inferred
+      description: Standard Mongoose OS logging service call. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                udp_log_addr: { type: string }
+                level: { type: integer }
+                file_level: { type: string }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Sys.Reboot:
+    post:
+      operationId: reboot
+      summary: Reboot the device
+      tags: [system]
+      x-confidence: inferred
+      description: >-
+        Standard Mongoose OS framework call; `delay_ms` presumably delays the
+        reboot by that many milliseconds. Not invoked — disconnects a real device.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                delay_ms: { type: integer }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  # ── OTA ─────────────────────────────────────────────────────────────
+  /rpc/OTA.Status:
+    post:
+      operationId: otaStatus
+      summary: Current OTA operation status
+      tags: [ota]
+      x-confidence: confirmed
+      description: Standard Mongoose OS OTA library call. Not used by this app.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: OTA status (idle when no update is in progress).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state: { type: integer }
+                  message: { type: string }
+                  is_committed: { type: boolean }
+                  progress_percent: { type: integer }
+                  commit_timeout: { type: integer }
+                  partition: { type: integer }
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/OTA.GetBootState:
+    post:
+      operationId: otaGetBootState
+      summary: Current A/B firmware boot-partition state
+      tags: [ota]
+      x-confidence: confirmed
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Boot-partition state.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  active_slot: { type: integer }
+                  is_committed: { type: boolean }
+                  revert_slot: { type: integer }
+                  commit_timeout: { type: integer }
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/OTA.SetBootState:
+    post:
+      operationId: otaSetBootState
+      summary: Directly manipulate the A/B boot-partition state
+      tags: [ota]
+      x-confidence: guessed
+      description: >-
+        Field names mirror `OTA.GetBootState`'s response. Not invoked — an
+        incorrect boot-partition edit can brick the device on next reboot.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                active_slot: { type: integer }
+                is_committed: { type: boolean }
+                revert_slot: { type: integer }
+                commit_timeout: { type: integer }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/OTA.Begin:
+    post:
+      operationId: otaBegin
+      summary: Start an OTA firmware upload
+      tags: [ota]
+      x-confidence: inferred
+      description: Standard Mongoose OS OTA library call. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                timeout: { type: integer }
+                commit_timeout: { type: integer }
+                size: { type: integer }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/OTA.Write:
+    post:
+      operationId: otaWrite
+      summary: Write a chunk of firmware during an OTA upload
+      tags: [ota]
+      x-confidence: inferred
+      description: Standard Mongoose OS OTA library call; `data` is base64-encoded. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                offset: { type: integer, format: int64 }
+                data: { type: string, format: byte }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/OTA.End:
+    post:
+      operationId: otaEnd
+      summary: Finalize an in-progress OTA upload
+      tags: [ota]
+      x-confidence: inferred
+      description: Standard Mongoose OS OTA library call. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/OTA.Update:
+    post:
+      operationId: otaUpdate
+      summary: Trigger a full OTA update from a URL or local file
+      tags: [ota]
+      x-confidence: inferred
+      description: >-
+        Standard Mongoose OS OTA library call — likely wraps Begin/Write/End/
+        Commit into one step. Not invoked — would flash real firmware.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                file: { type: string }
+                url: { type: string }
+                timeout: { type: integer }
+                commit_timeout: { type: integer }
+                ignore_same_version: { type: boolean }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/OTA.Commit:
+    post:
+      operationId: otaCommit
+      summary: Mark the current firmware slot as good
+      tags: [ota]
+      x-confidence: inferred
+      description: >-
+        Standard Mongoose OS OTA library call — presumably cancels
+        auto-revert-on-boot-failure for the currently running slot. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/OTA.Revert:
+    post:
+      operationId: otaRevert
+      summary: Roll back to the previous firmware slot
+      tags: [ota]
+      x-confidence: inferred
+      description: Standard Mongoose OS OTA library call. Not invoked — destructive.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/OTA.CreateSnapshot:
+    post:
+      operationId: otaCreateSnapshot
+      summary: Snapshot current firmware/filesystem as a rollback point
+      tags: [ota]
+      x-confidence: guessed
+      description: >-
+        Name and fields suggest a rollback checkpoint, `set_as_revert` presumably
+        making it the target of `OTA.Revert` — exact effect not confirmed. Not
+        invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                set_as_revert: { type: boolean }
+                commit_timeout: { type: integer }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  # ── Filesystem ──────────────────────────────────────────────────────
+  /rpc/FS.List:
+    post:
+      operationId: fsList
+      summary: List a directory on the device's onboard filesystem
+      tags: [filesystem]
+      x-confidence: inferred
+      description: Standard Mongoose OS filesystem service call. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                path: { type: string }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/FS.ListExt:
+    post:
+      operationId: fsListExt
+      summary: List a directory with extended metadata
+      tags: [filesystem]
+      x-confidence: inferred
+      description: Standard Mongoose OS filesystem service call. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                path: { type: string }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/FS.Get:
+    post:
+      operationId: fsGet
+      summary: Read a file's contents
+      tags: [filesystem]
+      x-confidence: inferred
+      description: Standard Mongoose OS filesystem service call. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                filename: { type: string }
+                offset: { type: integer, format: int64 }
+                len: { type: integer, format: int64 }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/FS.Put:
+    post:
+      operationId: fsPut
+      summary: Write/upload a file
+      tags: [filesystem]
+      x-confidence: inferred
+      description: Standard Mongoose OS filesystem service call; `data` is base64-encoded. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                filename: { type: string }
+                offset: { type: integer, format: int64 }
+                data: { type: string, format: byte }
+                append: { type: boolean }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/FS.Rename:
+    post:
+      operationId: fsRename
+      summary: Rename/move a file
+      tags: [filesystem]
+      x-confidence: inferred
+      description: Standard Mongoose OS filesystem service call. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                src: { type: string }
+                dst: { type: string }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/FS.Remove:
+    post:
+      operationId: fsRemove
+      summary: Delete a file
+      tags: [filesystem]
+      x-confidence: inferred
+      description: Standard Mongoose OS filesystem service call. Not invoked — destructive.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                filename: { type: string }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/FS.Mount:
+    post:
+      operationId: fsMount
+      summary: Mount a filesystem
+      tags: [filesystem]
+      x-confidence: inferred
+      description: Standard Mongoose OS filesystem service call. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                path: { type: string }
+                dev_name: { type: string }
+                dev_type: { type: string }
+                dev_opts: { type: string }
+                fs_type: { type: string }
+                fs_opts: { type: string }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/FS.Umount:
+    post:
+      operationId: fsUmount
+      summary: Unmount a filesystem
+      tags: [filesystem]
+      x-confidence: inferred
+      description: Standard Mongoose OS filesystem service call. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                path: { type: string }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/FS.Mkfs:
+    post:
+      operationId: fsMkfs
+      summary: Format ("make filesystem") a storage device
+      tags: [filesystem]
+      x-confidence: inferred
+      description: Standard Mongoose OS filesystem service call. Not invoked — destructive.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dev_name: { type: string }
+                dev_type: { type: string }
+                dev_opts: { type: string }
+                fs_type: { type: string }
+                fs_opts: { type: string }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  # ── Generic config store ────────────────────────────────────────────
+  /rpc/Config.Get:
+    post:
+      operationId: getFullConfig
+      summary: Full Mongoose device config dump
+      tags: [slide-control-app, config-store]
+      x-confidence: confirmed
+      description: >-
+        Generic Mongoose-framework endpoint — every Mongoose-based device exposes
+        it, not Slide-specific. Confirmed live: dumps the device's entire
+        persisted config verbatim (`debug`, `sys`, `device`, `mqtt`/`mqtt1`,
+        `shadow`, `aws`, `bt`, `sntp`, `dns_sd`, `devtab`, `fstab`, `hap`, `http`,
+        `update`, `rpc`, `i2c`/`i2c1`, `wifi`, `slide`, and more — several hundred
+        leaf fields; not enumerated individually here). The `{key, level}` request
+        fields (from `RPC.Describe`) suggest it can also fetch a narrower subtree,
+        but that's not confirmed — this app always calls it with an empty body and
+        gets the full tree back. **Contains plaintext secrets** — known sensitive
+        leaf keys (matched case-insensitively, anywhere in the tree): `pass`
+        (`wifi.{ap,sta,sta1,sta2}.pass`, `mqtt`/`mqtt1.pass`), `verifier` and
+        `salt` (`hap` — HomeKit SRP pairing), `mfi_token` (`hap` — Apple MFi auth
+        token), `extra_http_headers` (`update` — can carry an OTA auth token).
+        Anything consuming this response must redact those before display/
+        logging. This list is known-so-far, not asserted exhaustive — e.g.
+        `wifi.sta*.key`/`.cert`/`.ca_cert` (EAP client certs/keys) are present in
+        the tree and are not currently on the redaction list either, despite
+        plausibly being sensitive on an EAP network.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                key: { type: string }
+                level: { type: integer }
+      responses:
+        "200":
+          description: Full device config, secrets included. Shape is not formally specified.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Config.Set:
+    post:
+      operationId: setConfig
+      summary: Generic config-tree setter
+      tags: [config-store]
+      x-confidence: guessed
+      description: >-
+        Presumed to be what `Slide.Config.Motor`/`Config.WiFi`/etc. are thin
+        wrappers around — `key` a dotted config path, `value`/`config` the new
+        value, `level`/`save`/`try_once`/`reboot` controlling persistence and
+        whether to apply immediately. Exact semantics of each field, and whether
+        this can reach every leaf `Config.Get` exposes, are a guess. Not invoked —
+        broad blast radius, could touch any device setting.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                key: { type: string }
+                config: { type: string }
+                value: { type: string }
+                level: { type: integer }
+                save: { type: boolean }
+                try_once: { type: boolean }
+                reboot: { type: boolean }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/Config.Save:
+    post:
+      operationId: saveConfig
+      summary: Persist pending in-memory config changes to flash
+      tags: [config-store]
+      x-confidence: inferred
+      description: >-
+        `try_once` presumably makes the change a one-time trial that reverts if
+        not confirmed after reboot (a common Mongoose OS pattern); `reboot`
+        presumably reboots immediately to apply. Not invoked.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                try_once: { type: boolean }
+                reboot: { type: boolean }
+      responses:
+        "200":
+          $ref: "#/components/responses/NotInvoked"
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  # ── RPC framework introspection (generic Mongoose, not Slide-specific) ─
+  /rpc/RPC.List:
+    post:
+      operationId: rpcList
+      summary: Enumerate every RPC handler the firmware registers
+      tags: [rpc-framework]
+      x-confidence: confirmed
+      description: >-
+        Takes no arguments. This is how every endpoint in this document was
+        discovered. Not used by the app at runtime — used to write this spec.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Array of every registered handler name.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { type: string }
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/RPC.Describe:
+    post:
+      operationId: rpcDescribe
+      summary: Get one handler's argument shape without invoking it
+      tags: [rpc-framework]
+      x-confidence: confirmed
+      description: >-
+        `name` is required — confirmed: an empty body returns
+        `{"code":400,"message":"name is required"}`. `args_fmt` in the response
+        is a Mongoose `json_scanf`-style format string (e.g.
+        `"{pos: %f}"`); every request schema in this document was derived from
+        it (`%B`→boolean, `%Q`/`%T`→string, `%d`→integer, `%ld`→integer/int64,
+        `%f`→number/float, `%lf`→number/double, `%V`→string/base64). Not used by
+        the app at runtime — used to write this spec.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        "200":
+          description: The named handler's argument format.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: { type: string }
+                  args_fmt: { type: [string, "null"] }
+        "400":
+          description: Missing or unknown handler name.
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+  /rpc/RPC.Ping:
+    post:
+      operationId: rpcPing
+      summary: Liveness check
+      tags: [rpc-framework]
+      x-confidence: confirmed
+      description: Returns the calling channel's address as seen by the device. Not used by this app.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Channel info.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  channel_info: { type: string }
+        "401":
+          $ref: "#/components/responses/DigestChallenge"
+
+components:
+  securitySchemes:
+    slideDigest:
+      type: http
+      scheme: digest
+      description: >-
+        RFC 7616 HTTP Digest, username `user`, password = the 8-character device
+        code printed on a sticker on the unit. Auth enforcement is not uniform:
+        on one real device tested while writing this spec, *every* endpoint
+        above — including `Config.Get`, which returns plaintext secrets —
+        answered directly with no digest challenge at all. Other firmware/
+        configurations have been observed challenging for it. Always send
+        credentials; never assume a 401 will tell you they're needed.
+
+  responses:
+    DigestChallenge:
+      description: Digest challenge (first request) or rejected device code (wrong credentials).
+    UnparsedOk:
+      description: >-
+        200 OK. This app calls this endpoint but doesn't parse the response
+        body, so its shape isn't confirmed here.
+    NotInvoked:
+      description: >-
+        200 OK expected based on how other Mongoose OS/Slide RPC handlers behave,
+        but this endpoint was not invoked against a real device while writing
+        this spec (see the operation's `x-confidence`) — response shape is
+        unconfirmed.
+
+  schemas:
+    SlideInfo:
+      type: object
+      description: >-
+        Field names below are confirmed from observed device traffic.
+        `additionalProperties` covers whatever else the firmware includes that
+        isn't listed — nothing here is asserted to be the complete set of fields
+        a given firmware version returns.
+      properties:
+        slide_id:
+          type: string
+        mac:
+          type: string
+        device_name:
+          type: string
+        zone_name:
+          type: string
+        board_rev:
+          type: integer
+        curtain_type:
+          type: integer
+        pos:
+          type: number
+          description: Current position. 0.0 = fully open, 1.0 = fully closed.
+        touch_go:
+          type: boolean
+        calib_time:
+          type: integer
+          format: int64
+          description: >-
+            Milliseconds, presumably how long the last calibration sweep took.
+            Observed negative on live hardware (e.g. -29255) — sign convention
+            unconfirmed.
+        wifi_rssi:
+          type: integer
+        fw_id:
+          type: string
+        mcu_fwver:
+          type: string
+        upd_pending:
+          type: boolean
+      additionalProperties: true
+
+    SlideMotorConfig:
+      type: object
+      description: See `Slide.Config.Motor` for what the two fields mean.
+      properties:
+        maxcurrent:
+          type: integer
+        calib_current:
+          type: integer
+
+    SlideFirmwareInfo:
+      type: object
+      properties:
+        slide_id:
+          type: string
+        mac:
+          type: string
+        firmware_version:
+          type: string
+
+    SlideLocation:
+      type: object
+      properties:
+        latitude:
+          type: number
+        longitude:
+          type: number
+
+    SlideSystemInfo:
+      type: object
+      description: >-
+        Full field set observed live against real hardware. This app only reads
+        `fw_version` and `wifi.ssid`/`wifi.status`/`wifi.sta_ip`.
+      properties:
+        id:
+          type: string
+        app:
+          type: string
+        fw_version:
+          type: string
+        fw_id:
+          type: string
+        mg_version:
+          type: string
+        mg_id:
+          type: string
+        mac:
+          type: string
+        arch:
+          type: string
+        uptime:
+          type: integer
+          description: Seconds.
+        public_key:
+          type: [string, "null"]
+        ram_size:
+          type: integer
+        ram_free:
+          type: integer
+        ram_min_free:
+          type: integer
+        fs_size:
+          type: integer
+        fs_free:
+          type: integer
+        wifi:
+          type: object
+          properties:
+            sta_ip:
+              type: string
+            ap_ip:
+              type: string
+            status:
+              type: string
+            ssid:
+              type: string
+      additionalProperties: true

@@ -85,7 +85,7 @@ else
 
     <details class="advanced">
         <summary>Motor strength</summary>
-        <p class="text-muted">Advanced: sets the safety ceiling for how much current the motor can draw on every normal move (Open/Close/Touch-Go) — once calibrated, the firmware already knows the track limits, so this isn't about finding an end; it's "cut the motor if something unexpectedly blocks the curtain" damage protection. Values outside what your curtain's motor is rated for can strain it — only change this if you know what you're doing. Slide doesn't publish a rated max, so this app won't let you save above @SlideMotorConfig.MaxAllowedCurrent (max current) / @SlideMotorConfig.MaxAllowedCalibCurrent (calibration current) — the same ceiling the goslide-api integration enforces.</p>
+        <p class="text-muted">Advanced: sets the safety ceiling for how much current the motor can draw on every normal move (Open/Close/Touch-Go) — once calibrated, the firmware already knows the track limits, so this isn't about finding an end; it's "cut the motor if something unexpectedly blocks the curtain" damage protection. Values outside what your curtain's motor is rated for can strain it — only change this if you know what you're doing. Slide doesn't publish a rated max, so this app enforces its own conservative ceiling instead: it won't let you save above @SlideMotorConfig.MaxAllowedCurrent (max current) / @SlideMotorConfig.MaxAllowedCalibCurrent (calibration current).</p>
         @if (_motorConfigLoadFailed)
         {
             <p class="text-muted">This device's firmware doesn't expose its currently-configured strength, so this can't be pre-filled with what's actually set — these presets are the manufacturer-typical values instead (they also set Calibration current, in the panel above). <button type="button" class="link-button" @onclick="() => SetMotorPreset(900, 850)">Light</button> · <button type="button" class="link-button" @onclick="() => SetMotorPreset(1250, 1200)">Medium</button> · <button type="button" class="link-button" @onclick="() => SetMotorPreset(1500, 1450)">Strong</button></p>
@@ -361,11 +361,11 @@ else
     }
 
     /// <summary>
-    /// Manufacturer-typical presets (from goslide-api's documented values) — the
-    /// closest thing to a sensible default, since the device has no way to report
-    /// what it's actually currently set to. Resets the manual-edit flag: a preset
-    /// re-syncs both fields to a known-good pair, so a subsequent Max current edit
-    /// should resume auto-linking from that new baseline.
+    /// Manufacturer-typical presets — the closest thing to a sensible default,
+    /// since the device has no way to report what it's actually currently set to.
+    /// Resets the manual-edit flag: a preset re-syncs both fields to a known-good
+    /// pair, so a subsequent Max current edit should resume auto-linking from that
+    /// new baseline.
     /// </summary>
     private void SetMotorPreset(int maxCurrent, int calibCurrent)
     {

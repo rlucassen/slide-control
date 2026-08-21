@@ -5,11 +5,10 @@ namespace SlideControl.Core.Models;
 
 /// <summary>
 /// Strongly-typed view of the JSON body returned by <c>POST /rpc/Slide.GetInfo</c>.
-/// The field names below are the ones documented by the open-source Slide
-/// integrations (goslide-api, node-red-contrib-slide); the device firmware isn't
-/// officially specified, so <see cref="AdditionalProperties"/> captures anything
-/// present in the response that isn't mapped to a named property above, so the UI
-/// can still show it (and nothing gets silently dropped as firmware evolves).
+/// The device firmware isn't officially specified (see <c>openapi.yaml</c> at the
+/// repo root), so <see cref="AdditionalProperties"/> captures anything present in
+/// the response that isn't mapped to a named property above, so the UI can still
+/// show it (and nothing gets silently dropped as firmware evolves).
 /// </summary>
 public sealed class SlideInfo
 {

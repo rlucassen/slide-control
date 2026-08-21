@@ -4,9 +4,9 @@ namespace SlideControl.Core.Models;
 
 /// <summary>
 /// Strongly-typed view of the JSON body returned by <c>POST /rpc/Slide.GetFirmware</c>.
-/// Undocumented (not in any of the reverse-engineered integrations this project's
-/// README cites) — found via the firmware's Mongoose RPC.List/RPC.Describe
-/// introspection, same story as <see cref="SlideMotorConfig"/>.
+/// Undocumented — no official spec exists for it; found via the firmware's own
+/// Mongoose RPC.List/RPC.Describe introspection, same story as
+/// <see cref="SlideMotorConfig"/>. See <c>openapi.yaml</c> at the repo root.
 /// </summary>
 public sealed class SlideFirmwareInfo
 {
