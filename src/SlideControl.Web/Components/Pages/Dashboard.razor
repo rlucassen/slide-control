@@ -1,0 +1,66 @@
+@page "/"
+@using SlideControl.Core.Models
+@using SlideControl.Core.Persistence
+@using SlideControl.Core.Polling
+@implements IDisposable
+@rendermode InteractiveServer
+@inject ISlideDeviceRepository Repository
+@inject SlidePollingService PollingService
+
+<div class="page-header">
+    <div>
+        <h1>Curtains</h1>
+        <p>@(_devices?.Count ?? 0) paired device@(_devices?.Count == 1 ? "" : "s")</p>
+    </div>
+    <div class="btn-row">
+        <a class="btn" href="scan">Scan network</a>
+        <a class="btn btn-primary" href="devices/add">Add device</a>
+    </div>
+</div>
+
+@if (_devices is null)
+{
+    <p class="text-muted">Loading…</p>
+}
+else if (_devices.Count == 0)
+{
+    <div class="card empty-state">
+        <p>No Slide devices paired yet.</p>
+        <div class="btn-row" style="justify-content:center;">
+            <a class="btn" href="scan">Scan network</a>
+            <a class="btn btn-primary" href="devices/add">Add device manually</a>
+        </div>
+    </div>
+}
+else
+{
+    <div class="card-grid">
+        @foreach (var device in _devices)
+        {
+            <DeviceCard @key="device.Id" Device="device" />
+        }
+    </div>
+}
+
+@code {
+    private List<SlideDevice>? _devices;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _devices = (await Repository.GetAllAsync()).ToList();
+        PollingService.DeviceUpdated += OnDeviceUpdated;
+    }
+
+    private void OnDeviceUpdated()
+    {
+        // Background poller runs on its own thread - hop back onto the circuit's
+        // synchronization context before touching component state.
+        _ = InvokeAsync(async () =>
+        {
+            _devices = (await Repository.GetAllAsync()).ToList();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose() => PollingService.DeviceUpdated -= OnDeviceUpdated;
+}

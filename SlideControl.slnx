@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SlideControl.Core/SlideControl.Core.csproj" />
+    <Project Path="src/SlideControl.Infrastructure/SlideControl.Infrastructure.csproj" />
+    <Project Path="src/SlideControl.Web/SlideControl.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SlideControl.Tests/SlideControl.Tests.csproj" />
+  </Folder>
+</Solution>

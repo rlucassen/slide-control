@@ -1,0 +1,26 @@
+@inherits LayoutComponentBase
+
+<div class="app-shell">
+    <nav class="app-nav">
+        <a class="app-nav__brand" href="">
+            <img class="app-nav__brand-icon" src="@Assets["favicon.png"]" alt="" />
+            Slide Control
+        </a>
+        <div class="app-nav__links">
+            <NavLink href="" Match="Microsoft.AspNetCore.Components.Routing.NavLinkMatch.All">Dashboard</NavLink>
+            <NavLink href="devices/add">Add device</NavLink>
+            <NavLink href="scan">Scan network</NavLink>
+            <NavLink href="settings">Settings</NavLink>
+        </div>
+    </nav>
+
+    <main class="app-main">
+        @Body
+    </main>
+</div>
+
+<div id="blazor-error-ui" data-nosnippet>
+    An unhandled error has occurred.
+    <a href="." class="reload">Reload</a>
+    <span class="dismiss">🗙</span>
+</div>

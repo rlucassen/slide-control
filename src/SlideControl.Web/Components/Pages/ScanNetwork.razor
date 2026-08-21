@@ -1,0 +1,146 @@
+@page "/scan"
+@using SlideControl.Core.Models
+@using SlideControl.Core.Persistence
+@using SlideControl.Core.Scanning
+@implements IDisposable
+@rendermode InteractiveServer
+@inject INetworkScanner Scanner
+@inject ISlideDeviceRepository Repository
+
+<div class="page-header">
+    <div>
+        <h1>Scan network</h1>
+        <p>Looks for Slide devices with the local API enabled by probing every address in a range. This only works if the container can reach your real LAN (see README on network_mode: host).</p>
+    </div>
+</div>
+
+<div class="card" style="max-width:560px;">
+    <div class="field">
+        <label for="cidr">Range to scan (CIDR)</label>
+        <input id="cidr" type="text" placeholder="192.168.1.0/24" @bind="_cidr" @bind:event="oninput" disabled="@_scanning" />
+        @if (_localSubnets.Count > 0)
+        {
+            <div class="hint">
+                Detected on this container:
+                @foreach (var subnet in _localSubnets)
+                {
+                    <button type="button" class="btn btn-sm @(subnet == _cidr.Trim() ? "btn-primary" : "")" style="margin:0.25rem 0.25rem 0 0;" @onclick="() => _cidr = subnet">@subnet</button>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="hint">No local subnets were auto-detected in this environment — type a range manually, e.g. 192.168.1.0/24.</div>
+        }
+    </div>
+
+    @if (_error is not null)
+    {
+        <div class="alert alert-error">@_error</div>
+    }
+
+    <div class="btn-row">
+        <button class="btn btn-primary" disabled="@(_scanning || string.IsNullOrWhiteSpace(_cidr))" @onclick="StartScanAsync">
+            @(_scanning ? "Scanning…" : "Scan")
+        </button>
+        @if (_scanning)
+        {
+            <button class="btn" @onclick="CancelScan">Cancel</button>
+        }
+    </div>
+</div>
+
+@if (_results.Count > 0 || _scanning)
+{
+    <div class="section-title">Results</div>
+    <div class="card">
+        @if (_results.Count == 0)
+        {
+            <p class="text-muted">Nothing found yet…</p>
+        }
+        else
+        {
+            <table class="scan-results">
+                <thead>
+                    <tr>
+                        <th>Host</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var host in _results)
+                    {
+                        <tr>
+                            <td>@host</td>
+                            <td>
+                                @if (_pairedHosts.Contains(host))
+                                {
+                                    <span class="pill pill-ok">Already paired</span>
+                                }
+                                else
+                                {
+                                    <a class="btn btn-sm btn-primary" href="@($"devices/add?host={host}")">Pair</a>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+        @if (!_scanning && _results.Count == 0)
+        {
+            <p class="text-muted">No Slide devices responded on this range. You can still <a href="devices/add">add one manually</a> by IP.</p>
+        }
+    </div>
+}
+
+@code {
+    private string _cidr = string.Empty;
+    private IReadOnlyList<string> _localSubnets = Array.Empty<string>();
+    private HashSet<string> _pairedHosts = new();
+    private List<string> _results = new();
+    private bool _scanning;
+    private string? _error;
+    private CancellationTokenSource? _cts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _localSubnets = Scanner.GetLocalSubnets();
+        _cidr = _localSubnets.FirstOrDefault() ?? string.Empty;
+        _pairedHosts = (await Repository.GetAllAsync()).Select(d => d.Host).ToHashSet();
+    }
+
+    private async Task StartScanAsync()
+    {
+        _results = new List<string>();
+        _error = null;
+        _scanning = true;
+        _cts = new CancellationTokenSource();
+
+        try
+        {
+            await foreach (var found in Scanner.ScanAsync(_cidr.Trim(), _cts.Token))
+            {
+                _results.Add(found.Host);
+                StateHasChanged();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // user hit Cancel - not an error
+        }
+        catch (ArgumentException ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _scanning = false;
+            _cts = null;
+        }
+    }
+
+    private void CancelScan() => _cts?.Cancel();
+
+    public void Dispose() => _cts?.Cancel();
+}

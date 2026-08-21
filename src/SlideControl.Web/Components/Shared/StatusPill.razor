@@ -1,0 +1,19 @@
+@* Small connectivity/status indicator used on the dashboard and device detail page. *@
+
+@if (Device.LastSeenUtc is null)
+{
+    <span class="pill pill-unknown">Not yet polled</span>
+}
+else if (Device.LastPollSucceeded)
+{
+    <span class="pill pill-ok">Online</span>
+}
+else
+{
+    <span class="pill pill-error" title="@Device.LastError">Unreachable</span>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public required SlideControl.Core.Models.SlideDevice Device { get; set; }
+}

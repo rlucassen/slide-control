@@ -1,0 +1,111 @@
+@page "/devices/add"
+@using SlideControl.Core.Http
+@using SlideControl.Core.Models
+@using SlideControl.Core.Persistence
+@rendermode InteractiveServer
+@inject ISlideClient SlideClient
+@inject ISlideDeviceRepository Repository
+@inject NavigationManager Nav
+
+<div class="page-header">
+    <div>
+        <h1>Add device</h1>
+        <p>Pair a Slide by its IP address and the 8-character device code printed on the unit.</p>
+    </div>
+</div>
+
+<div class="card" style="max-width:480px;">
+    @if (_error is not null)
+    {
+        <div class="alert alert-error">@_error</div>
+    }
+
+    <div class="field">
+        <label for="host">Host / IP address</label>
+        <input id="host" type="text" placeholder="192.168.1.42" @bind="_host" @bind:event="oninput" disabled="@_busy" />
+    </div>
+
+    <div class="field">
+        <label for="code">Device code</label>
+        <input id="code" type="text" placeholder="8-character code from the sticker" maxlength="32" @bind="_deviceCode" @bind:event="oninput" disabled="@_busy" />
+        <div class="hint">Enable the local API first by double-pressing the device's reset button (5 fast LED flashes = on).</div>
+    </div>
+
+    <div class="field">
+        <label for="name">Name <span class="text-muted">(optional — defaults to the device's own name)</span></label>
+        <input id="name" type="text" placeholder="Living room curtain" @bind="_name" @bind:event="oninput" disabled="@_busy" />
+    </div>
+
+    <div class="btn-row">
+        <button class="btn btn-primary" disabled="@(_busy || string.IsNullOrWhiteSpace(_host) || string.IsNullOrWhiteSpace(_deviceCode))" @onclick="TestAndSaveAsync">
+            @(_busy ? "Checking…" : "Test & save")
+        </button>
+        <a class="btn" href="">Cancel</a>
+    </div>
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "host")]
+    public string? PrefillHost { get; set; }
+
+    private string _host = string.Empty;
+    private string _deviceCode = string.Empty;
+    private string _name = string.Empty;
+    private bool _busy;
+    private string? _error;
+
+    protected override void OnInitialized()
+    {
+        if (!string.IsNullOrWhiteSpace(PrefillHost))
+        {
+            _host = PrefillHost;
+        }
+    }
+
+    private async Task TestAndSaveAsync()
+    {
+        _busy = true;
+        _error = null;
+
+        try
+        {
+            var host = _host.Trim();
+
+            if (await Repository.ExistsByHostAsync(host))
+            {
+                _error = $"A device at {host} is already paired.";
+                return;
+            }
+
+            var connection = new SlideConnection(host, _deviceCode.Trim());
+            var info = await SlideClient.GetInfoAsync(connection);
+
+            var device = new SlideDevice
+            {
+                Name = string.IsNullOrWhiteSpace(_name) ? (info.DeviceName ?? host) : _name.Trim(),
+                Host = host,
+                DeviceCode = connection.DeviceCode,
+                MacAddress = info.Mac,
+                BoardRevision = info.BoardRevision,
+                CurtainType = info.CurtainType,
+                LastKnownPosition = info.Position,
+                LastKnownTouchGo = info.TouchGo,
+                LastPollSucceeded = true,
+                LastSeenUtc = DateTimeOffset.UtcNow,
+            };
+
+            await Repository.AddAsync(device);
+            Nav.NavigateTo($"devices/{device.Id}");
+        }
+        catch (SlideApiException ex)
+        {
+            _error = ex.StatusCode == System.Net.HttpStatusCode.Unauthorized
+                ? "That device code was rejected. Double-check the sticker on top of the unit."
+                : ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

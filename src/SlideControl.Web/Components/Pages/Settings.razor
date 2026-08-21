@@ -1,0 +1,35 @@
+@page "/settings"
+@using Microsoft.Extensions.Options
+@using SlideControl.Core.Polling
+@inject IConfiguration Configuration
+@inject IOptions<SlidePollingOptions> PollingOptions
+
+<div class="page-header">
+    <div>
+        <h1>Settings</h1>
+        <p>These are set via environment variables (see the container's docker-compose.yml / .env) — there's no separate settings store, so a broken value can't lock you out of the app.</p>
+    </div>
+</div>
+
+<div class="card">
+    <div class="section-title">Status polling</div>
+    <p>Every paired device is refreshed every <strong>@PollingOptions.Value.Interval.TotalSeconds</strong> seconds. Change with <code>POLL_INTERVAL_SECONDS</code>.</p>
+
+    <div class="section-title">Web UI access</div>
+    @if (BasicAuthEnabled)
+    {
+        <p><span class="pill pill-ok">Basic auth enabled</span> — set via <code>WEBUI_USERNAME</code> / <code>WEBUI_PASSWORD</code>.</p>
+    }
+    else
+    {
+        <p><span class="pill pill-unknown">Basic auth disabled</span> — set both <code>WEBUI_USERNAME</code> and <code>WEBUI_PASSWORD</code> to require a login. Anyone who can reach this page on your network can currently move your curtains.</p>
+    }
+
+    <div class="section-title">Data directory</div>
+    <p>Device pairings and encryption keys are stored under <code>@(Configuration["DATA_DIR"] ?? "/data")</code>, mounted from <code>./data</code> on the host so they survive container restarts and updates.</p>
+</div>
+
+@code {
+    private bool BasicAuthEnabled =>
+        !string.IsNullOrEmpty(Configuration["WEBUI_USERNAME"]) && !string.IsNullOrEmpty(Configuration["WEBUI_PASSWORD"]);
+}

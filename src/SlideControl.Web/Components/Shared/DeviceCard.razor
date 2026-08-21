@@ -1,0 +1,83 @@
+@* Dashboard tile for one paired device: quick controls, no navigation required for common actions. *@
+@using SlideControl.Core.Http
+@using SlideControl.Core.Persistence
+@inject ISlideClient SlideClient
+@inject ISlideDeviceRepository Repository
+
+<div class="card">
+    <div class="page-header" style="margin-bottom:0.5rem;">
+        <div>
+            <h3 style="margin:0 0 0.15rem;"><a href="@($"devices/{Device.Id}")">@Device.Name</a></h3>
+            <div class="text-muted" style="font-size:0.82rem;">@Device.Host · @Device.DeviceCode</div>
+        </div>
+        <StatusPill Device="Device" />
+    </div>
+
+    <div class="position-row" style="margin: 0.9rem 0;">
+        <div class="position-track">
+            <div class="position-fill" style="width:@(PositionPercent)%"></div>
+        </div>
+        <span class="position-value">@(PositionPercent)%</span>
+    </div>
+
+    @if (_error is not null)
+    {
+        <div class="alert alert-error">@_error</div>
+    }
+
+    <div class="btn-row">
+        <button class="btn" disabled="@_busy" @onclick="() => RunAsync(() => SlideClient.OpenAsync(Device.ToConnection()))">Open</button>
+        <button class="btn" disabled="@_busy" @onclick="() => RunAsync(() => SlideClient.CloseAsync(Device.ToConnection()))">Close</button>
+        <button class="btn" disabled="@_busy" @onclick="() => RunAsync(() => SlideClient.StopAsync(Device.ToConnection()))">Stop</button>
+    </div>
+
+    <div class="switch-row" style="margin-top:0.9rem;">
+        <label class="switch">
+            <input type="checkbox" checked="@(Device.LastKnownTouchGo == true)" disabled="@_busy" @onchange="ToggleTouchGoAsync" />
+            <span class="switch-track"></span>
+        </label>
+        <span class="text-muted">Touch-Go</span>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public required SlideControl.Core.Models.SlideDevice Device { get; set; }
+
+    private bool _busy;
+    private string? _error;
+
+    private int PositionPercent => (int)Math.Round((Device.LastKnownPosition ?? 0) * 100);
+
+    private Task ToggleTouchGoAsync(ChangeEventArgs e) =>
+        RunAsync(() => SlideClient.SetTouchGoAsync(Device.ToConnection(), e.Value is true));
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        _busy = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            await action();
+            var info = await SlideClient.GetInfoAsync(Device.ToConnection());
+            Device.LastKnownPosition = info.Position;
+            Device.LastKnownTouchGo = info.TouchGo;
+            Device.LastPollSucceeded = true;
+            Device.LastError = null;
+            Device.LastSeenUtc = DateTimeOffset.UtcNow;
+        }
+        catch (SlideApiException ex)
+        {
+            _error = ex.Message;
+            Device.LastPollSucceeded = false;
+            Device.LastError = ex.Message;
+        }
+        finally
+        {
+            await Repository.UpdateAsync(Device);
+            _busy = false;
+        }
+    }
+}

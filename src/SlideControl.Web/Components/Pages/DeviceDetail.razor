@@ -1,0 +1,527 @@
+@page "/devices/{Id:guid}"
+@using System.Text.Json
+@using SlideControl.Core.Http
+@using SlideControl.Core.Models
+@using SlideControl.Core.Persistence
+@rendermode InteractiveServer
+@inject ISlideClient SlideClient
+@inject ISlideDeviceRepository Repository
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+@if (_device is null)
+{
+    <p class="text-muted">Loading…</p>
+}
+else
+{
+    <div class="page-header">
+        <div>
+            <h1>@_device.Name</h1>
+            <p>@_device.Host · @_device.DeviceCode @(_device.MacAddress is not null ? $"· {_device.MacAddress}" : "")</p>
+        </div>
+        <StatusPill Device="_device" />
+    </div>
+
+    @if (_error is not null)
+    {
+        <div class="alert alert-error">@_error</div>
+    }
+    @if (_notice is not null)
+    {
+        <div class="alert alert-success">@_notice</div>
+    }
+
+    <div class="card">
+        <div class="section-title">Position</div>
+        <div class="position-row">
+            <input type="range" min="0" max="100" value="@_positionPercent"
+                   @oninput="OnPositionSliderInput" disabled="@_busy" />
+            <span class="position-value">@_positionPercent%</span>
+        </div>
+        <div class="btn-row" style="margin-top:0.75rem;">
+            <button class="btn" disabled="@_busy" @onclick="() => RunAsync(() => SlideClient.OpenAsync(Connection))">Open</button>
+            <button class="btn" disabled="@_busy" @onclick="() => RunAsync(() => SlideClient.CloseAsync(Connection))">Close</button>
+            <button class="btn" disabled="@_busy" @onclick="() => RunAsync(() => SlideClient.StopAsync(Connection))">Stop</button>
+            <button class="btn btn-primary" disabled="@_busy" @onclick="ApplyPositionAsync">Move to @_positionPercent%</button>
+        </div>
+
+        <div class="section-title">Touch-Go</div>
+        <div class="switch-row">
+            <label class="switch">
+                <input type="checkbox" checked="@(_device.LastKnownTouchGo == true)" disabled="@_busy" @onchange="ToggleTouchGoAsync" />
+                <span class="switch-track"></span>
+            </label>
+            <span class="text-muted">Curtain can be started by hand and finishes the move on its own</span>
+        </div>
+
+        <div class="section-title">Name</div>
+        <div class="field" style="max-width:320px;">
+            <input type="text" @bind="_name" @bind:event="oninput" disabled="@_busy" />
+        </div>
+        <div class="btn-row">
+            <button class="btn" disabled="@(_busy || _name == _device.Name)" @onclick="RenameAsync">Save name</button>
+            <button class="btn" disabled="@_busy" @onclick="RefreshAsync">Refresh status</button>
+        </div>
+    </div>
+
+    <details class="advanced">
+        <summary>Calibration</summary>
+        <p class="text-muted">Sweeps the curtain at full speed with no known end position yet; the moment the motor's sensed current exceeds Calibration current below, the firmware treats that as "hit the physical end of the rail" and records that position as the limit. Too low and ordinary track friction trips it early (wrong limit recorded); too high and it won't reliably detect the real end-stop. Changing the value only takes effect on the *next* run of this — it doesn't move a limit that's already been recorded. The curtain will move through its full range; don't interrupt power while it's running.</p>
+        <div class="field" style="max-width:220px;">
+            <label for="calibcurrent">Calibration current</label>
+            <input id="calibcurrent" type="number" placeholder="e.g. 1200" max="@SlideMotorConfig.MaxAllowedCalibCurrent" @bind="_calibCurrent" @bind:after="() => _calibCurrentManuallyEdited = true" disabled="@_busy" />
+        </div>
+        @if (_motorConfigLoadFailed)
+        {
+            <p class="text-muted">This device's firmware doesn't expose its currently-configured value, so this starts blank/whatever the Motor strength panel below set it to.</p>
+        }
+        else
+        {
+            <p class="text-muted">Pre-filled from the device's current setting. Auto-adjusts to Max current minus @CalibCurrentOffsetDefault whenever you change Max current in the Motor strength panel below, unless you edit it here directly — then your value sticks.</p>
+        }
+        <button class="btn" disabled="@_busy" @onclick="CalibrateAsync">Calibrate…</button>
+    </details>
+
+    <details class="advanced">
+        <summary>Motor strength</summary>
+        <p class="text-muted">Advanced: sets the safety ceiling for how much current the motor can draw on every normal move (Open/Close/Touch-Go) — once calibrated, the firmware already knows the track limits, so this isn't about finding an end; it's "cut the motor if something unexpectedly blocks the curtain" damage protection. Values outside what your curtain's motor is rated for can strain it — only change this if you know what you're doing. Slide doesn't publish a rated max, so this app won't let you save above @SlideMotorConfig.MaxAllowedCurrent (max current) / @SlideMotorConfig.MaxAllowedCalibCurrent (calibration current) — the same ceiling the goslide-api integration enforces.</p>
+        @if (_motorConfigLoadFailed)
+        {
+            <p class="text-muted">This device's firmware doesn't expose its currently-configured strength, so this can't be pre-filled with what's actually set — these presets are the manufacturer-typical values instead (they also set Calibration current, in the panel above). <button type="button" class="link-button" @onclick="() => SetMotorPreset(900, 850)">Light</button> · <button type="button" class="link-button" @onclick="() => SetMotorPreset(1250, 1200)">Medium</button> · <button type="button" class="link-button" @onclick="() => SetMotorPreset(1500, 1450)">Strong</button></p>
+        }
+        else
+        {
+            <p class="text-muted">Pre-filled from the device's current settings. Presets, if you'd rather use one of the manufacturer-typical values instead (they also set Calibration current, in the panel above): <button type="button" class="link-button" @onclick="() => SetMotorPreset(900, 850)">Light</button> · <button type="button" class="link-button" @onclick="() => SetMotorPreset(1250, 1200)">Medium</button> · <button type="button" class="link-button" @onclick="() => SetMotorPreset(1500, 1450)">Strong</button></p>
+        }
+        <div class="field" style="max-width:220px;">
+            <label for="maxcurrent">Max current</label>
+            <input id="maxcurrent" type="number" placeholder="e.g. 1250" max="@SlideMotorConfig.MaxAllowedCurrent" @bind="_maxCurrent" @bind:after="OnMaxCurrentChanged" disabled="@_busy" />
+        </div>
+        <p class="text-muted">Changing this also nudges Calibration current (in the Calibration panel above) by -@CalibCurrentOffsetDefault, unless you've set that yourself.</p>
+        <button class="btn" disabled="@(_busy || _maxCurrent is null || _calibCurrent is null)" @onclick="SaveMotorConfigAsync">Save motor settings</button>
+    </details>
+
+    <details class="advanced">
+        <summary>Wi-Fi</summary>
+        <div class="alert alert-warning">Reconfiguring Wi-Fi can disconnect the device from your network entirely if the SSID or password is wrong. You'll need physical access to the device to recover it (factory reset).</div>
+        @if (_wifiSsidLoadFailed)
+        {
+            <p class="text-muted">This device's firmware doesn't report which network it's currently on, so SSID starts blank — check the Slide app or your router if you need a reminder. The password always starts blank regardless (the device never returns it) and must be re-entered to change anything.</p>
+        }
+        else
+        {
+            <p class="text-muted">SSID is pre-filled with the network the device is currently connected to. The password always starts blank (the device never returns it) and must be entered to change anything.</p>
+        }
+        <div class="field" style="max-width:320px;">
+            <label for="ssid">SSID</label>
+            <input id="ssid" type="text" @bind="_wifiSsid" disabled="@_busy" />
+        </div>
+        <div class="field" style="max-width:320px;">
+            <label for="wifipass">Password</label>
+            <input id="wifipass" type="password" @bind="_wifiPassword" disabled="@_busy" />
+        </div>
+        <button class="btn btn-danger" disabled="@(_busy || string.IsNullOrWhiteSpace(_wifiSsid))" @onclick="SaveWifiAsync">Apply Wi-Fi settings…</button>
+    </details>
+
+    <details class="advanced">
+        <summary>Raw device status</summary>
+        @if (_lastInfoJson is not null)
+        {
+            <p class="text-muted" style="margin-bottom:0.25rem;"><strong>Slide.GetInfo</strong></p>
+            <pre class="raw-json">@_lastInfoJson</pre>
+        }
+        else
+        {
+            <p class="text-muted">Not fetched yet — click "Refresh status" above.</p>
+        }
+        @if (_firmwareInfoJson is not null)
+        {
+            <p class="text-muted" style="margin-bottom:0.25rem;"><strong>Slide.GetFirmware</strong></p>
+            <pre class="raw-json">@_firmwareInfoJson</pre>
+        }
+        @if (_locationJson is not null)
+        {
+            <p class="text-muted" style="margin-bottom:0.25rem;"><strong>Slide.Get.Location</strong></p>
+            <pre class="raw-json">@_locationJson</pre>
+        }
+    </details>
+
+    <details class="advanced">
+        <summary>Full config (Config.Get)</summary>
+        <p class="text-muted">The device's entire persisted configuration — Wi-Fi, MQTT/cloud, HomeKit pairing, RPC, OTA, motor tuning, and more. This is a generic Mongoose-framework endpoint, not Slide-specific. Wi-Fi/MQTT passwords and HomeKit pairing secrets are redacted before being shown here; everything else is verbatim.</p>
+        @if (_fullConfigJson is not null)
+        {
+            <pre class="raw-json">@_fullConfigJson</pre>
+        }
+        else if (_fullConfigLoadFailed)
+        {
+            <p class="text-muted">This device's firmware doesn't expose this endpoint.</p>
+        }
+        else
+        {
+            <p class="text-muted">Loading…</p>
+        }
+    </details>
+
+    <details class="advanced">
+        <summary>Remove device</summary>
+        <p class="text-muted">Un-pairs this Slide from the app and deletes its stored device code. The device itself is unaffected and can be re-added later.</p>
+        <button class="btn btn-danger" disabled="@_busy" @onclick="RemoveAsync">Remove device…</button>
+    </details>
+}
+
+@code {
+    [Parameter]
+    public Guid Id { get; set; }
+
+    private SlideDevice? _device;
+    private string _name = string.Empty;
+    private int _positionPercent;
+    private int? _maxCurrent;
+    private int? _calibCurrent;
+    private string _wifiSsid = string.Empty;
+    private string _wifiPassword = string.Empty;
+    private bool _motorConfigLoadFailed;
+    private bool _calibCurrentManuallyEdited;
+    private bool _wifiSsidLoadFailed;
+    private string? _firmwareInfoJson;
+    private string? _locationJson;
+    private string? _fullConfigJson;
+    private bool _fullConfigLoadFailed;
+
+    /// <summary>
+    /// Default gap kept between Max current and Calibration current when Max
+    /// current is edited directly (not via a preset) - see
+    /// <see cref="OnMaxCurrentChanged"/>. Matches the gap used by the manufacturer
+    /// presets below (Light 900/850, Medium 1250/1200, Strong 1500/1450 - all a
+    /// 50 offset), so a manually-tweaked Max current lands on the same gap those
+    /// presets use rather than an arbitrary one. Still just a starting point to
+    /// tweak from, not a guarantee: the "right" gap is inherently curtain/track
+    /// friction-specific (see the Calibration panel's explanation).
+    /// </summary>
+    private const int CalibCurrentOffsetDefault = 50;
+    private string? _lastInfoJson;
+    private bool _busy;
+    private string? _error;
+    private string? _notice;
+
+    private SlideConnection Connection => _device!.ToConnection();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _device = await Repository.GetByIdAsync(Id);
+
+        if (_device is null)
+        {
+            _error = "This device isn't paired (it may have been removed already).";
+            return;
+        }
+
+        _name = _device.Name;
+        _positionPercent = (int)Math.Round((_device.LastKnownPosition ?? 0) * 100);
+
+        await RefreshAsync();
+        await LoadOptionalPrefillsAsync();
+    }
+
+    /// <summary>
+    /// Best-effort pre-fill for the Motor strength, Wi-Fi, Raw device status, and
+    /// Full config panels, from undocumented endpoints (see
+    /// <see cref="ISlideClient.GetMotorConfigAsync"/>, <see cref="ISlideClient.GetSystemInfoAsync"/>,
+    /// <see cref="ISlideClient.GetFirmwareInfoAsync"/>, <see cref="ISlideClient.GetLocationAsync"/>,
+    /// <see cref="ISlideClient.GetFullConfigAsync"/>) that aren't guaranteed to exist
+    /// on every firmware version. Deliberately doesn't touch <see cref="_busy"/> or
+    /// <see cref="_error"/> - a failure in any one of them just means that panel
+    /// stays blank/shows its own "not available" note, not a page-level error.
+    /// </summary>
+    private async Task LoadOptionalPrefillsAsync()
+    {
+        try
+        {
+            var motorConfig = await SlideClient.GetMotorConfigAsync(Connection);
+            _maxCurrent = motorConfig.MaxCurrent;
+            _calibCurrent = motorConfig.CalibCurrent;
+            _calibCurrentManuallyEdited = false; // fresh baseline from the device, not a manual edit
+        }
+        catch (SlideApiException)
+        {
+            _motorConfigLoadFailed = true;
+        }
+
+        try
+        {
+            var systemInfo = await SlideClient.GetSystemInfoAsync(Connection);
+            if (!string.IsNullOrEmpty(systemInfo.Wifi?.Ssid))
+            {
+                _wifiSsid = systemInfo.Wifi.Ssid;
+            }
+        }
+        catch (SlideApiException)
+        {
+            _wifiSsidLoadFailed = true;
+        }
+
+        try
+        {
+            var firmwareInfo = await SlideClient.GetFirmwareInfoAsync(Connection);
+            _firmwareInfoJson = JsonSerializer.Serialize(firmwareInfo, JsonOptions);
+        }
+        catch (SlideApiException)
+        {
+            // Not available on this firmware - the Raw device status panel just
+            // won't show this sub-section.
+        }
+
+        try
+        {
+            var location = await SlideClient.GetLocationAsync(Connection);
+            _locationJson = JsonSerializer.Serialize(location, JsonOptions);
+        }
+        catch (SlideApiException)
+        {
+        }
+
+        try
+        {
+            var fullConfig = await SlideClient.GetFullConfigAsync(Connection);
+            SlideConfigRedactor.RedactInPlace(fullConfig);
+            _fullConfigJson = fullConfig.ToJsonString(JsonOptions);
+        }
+        catch (SlideApiException)
+        {
+            _fullConfigLoadFailed = true;
+        }
+    }
+
+    private void OnPositionSliderInput(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var value))
+        {
+            _positionPercent = value;
+        }
+    }
+
+    private Task ApplyPositionAsync() =>
+        RunAsync(() => SlideClient.SetPositionAsync(Connection, _positionPercent / 100.0));
+
+    private Task ToggleTouchGoAsync(ChangeEventArgs e) =>
+        RunAsync(() => SlideClient.SetTouchGoAsync(Connection, e.Value is true));
+
+    /// <summary>
+    /// Calibration current only takes effect on the device once it's actually been
+    /// saved via <c>Slide.Config.Motor</c> - <c>Slide.Calibrate</c> itself takes no
+    /// parameters and just uses whatever's currently persisted. So pressing
+    /// Calibrate pushes the current Max/Calibration current first (if both are set)
+    /// before running it, rather than requiring a separate "Save" click first.
+    /// </summary>
+    private async Task CalibrateAsync()
+    {
+        var willAlsoSaveMotorConfig = _maxCurrent is not null && _calibCurrent is not null;
+
+        if (willAlsoSaveMotorConfig && !MotorConfigWithinLimits())
+        {
+            return;
+        }
+
+        var message = willAlsoSaveMotorConfig
+            ? $"Run calibration now? This will also save max current {_maxCurrent} / calibration current {_calibCurrent} to the device first. The curtain will move through its full range."
+            : "Run calibration now? The curtain will move through its full range.";
+
+        if (!await JS.InvokeAsync<bool>("confirm", message))
+        {
+            return;
+        }
+
+        await RunAsync(async () =>
+        {
+            if (willAlsoSaveMotorConfig)
+            {
+                await SlideClient.SetMotorConfigAsync(Connection, _maxCurrent!.Value, _calibCurrent!.Value);
+            }
+
+            await SlideClient.CalibrateAsync(Connection);
+        });
+    }
+
+    /// <summary>
+    /// Keeps Calibration current following Max current by a fixed default gap when
+    /// Max current is edited directly - unless the user has set Calibration current
+    /// by hand, in which case their explicit value wins and this stops touching it.
+    /// Only wired to the Max current input's own <c>@bind:after</c>, so it never
+    /// fires from presets or the initial device prefill setting these fields
+    /// programmatically (both of those set both fields explicitly instead).
+    /// </summary>
+    private void OnMaxCurrentChanged()
+    {
+        if (!_calibCurrentManuallyEdited && _maxCurrent is not null)
+        {
+            _calibCurrent = _maxCurrent.Value - CalibCurrentOffsetDefault;
+        }
+    }
+
+    /// <summary>
+    /// Manufacturer-typical presets (from goslide-api's documented values) — the
+    /// closest thing to a sensible default, since the device has no way to report
+    /// what it's actually currently set to. Resets the manual-edit flag: a preset
+    /// re-syncs both fields to a known-good pair, so a subsequent Max current edit
+    /// should resume auto-linking from that new baseline.
+    /// </summary>
+    private void SetMotorPreset(int maxCurrent, int calibCurrent)
+    {
+        _maxCurrent = maxCurrent;
+        _calibCurrent = calibCurrent;
+        _calibCurrentManuallyEdited = false;
+    }
+
+    private async Task SaveMotorConfigAsync()
+    {
+        if (_maxCurrent is null || _calibCurrent is null)
+        {
+            return;
+        }
+
+        if (!MotorConfigWithinLimits())
+        {
+            return;
+        }
+
+        if (!await JS.InvokeAsync<bool>("confirm", $"Set max current to {_maxCurrent} and calibration current to {_calibCurrent}?"))
+        {
+            return;
+        }
+
+        await RunAsync(() => SlideClient.SetMotorConfigAsync(Connection, _maxCurrent.Value, _calibCurrent.Value));
+    }
+
+    /// <summary>
+    /// Pre-flight check mirroring the ceilings <see cref="ISlideClient.SetMotorConfigAsync"/>
+    /// itself enforces (see <see cref="SlideMotorConfig.MaxAllowedCurrent"/>/
+    /// <see cref="SlideMotorConfig.MaxAllowedCalibCurrent"/>) - done here too so an
+    /// out-of-range value is rejected before the confirm dialog pops up, rather than
+    /// after the user has already confirmed it.
+    /// </summary>
+    private bool MotorConfigWithinLimits()
+    {
+        if (_maxCurrent > SlideMotorConfig.MaxAllowedCurrent)
+        {
+            _error = $"Max current can't be set above {SlideMotorConfig.MaxAllowedCurrent} - higher values risk straining or overheating the motor.";
+            return false;
+        }
+
+        if (_calibCurrent > SlideMotorConfig.MaxAllowedCalibCurrent)
+        {
+            _error = $"Calibration current can't be set above {SlideMotorConfig.MaxAllowedCalibCurrent} - higher values risk straining or overheating the motor.";
+            return false;
+        }
+
+        return true;
+    }
+
+    private async Task SaveWifiAsync()
+    {
+        if (!await JS.InvokeAsync<bool>("confirm", "Apply new Wi-Fi settings? The device may disconnect and require a physical reset if these are wrong."))
+        {
+            return;
+        }
+
+        await RunAsync(() => SlideClient.SetWifiAsync(Connection, _wifiSsid.Trim(), _wifiPassword));
+        _wifiPassword = string.Empty;
+    }
+
+    private async Task RenameAsync()
+    {
+        _device!.Name = _name.Trim();
+        await Repository.UpdateAsync(_device);
+        _notice = "Name updated.";
+    }
+
+    private async Task RemoveAsync()
+    {
+        if (!await JS.InvokeAsync<bool>("confirm", $"Remove \"{_device!.Name}\"? Its stored device code will be deleted."))
+        {
+            return;
+        }
+
+        await Repository.DeleteAsync(_device.Id);
+        Nav.NavigateTo("");
+    }
+
+    private async Task RefreshAsync()
+    {
+        _busy = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var info = await SlideClient.GetInfoAsync(Connection);
+            ApplyInfo(info);
+            _lastInfoJson = JsonSerializer.Serialize(info, JsonOptions);
+            await PersistStateAsync();
+        }
+        catch (SlideApiException ex)
+        {
+            _error = ex.Message;
+            _device!.LastPollSucceeded = false;
+            _device.LastError = ex.Message;
+            await PersistStateAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        _busy = true;
+        _error = null;
+        _notice = null;
+        StateHasChanged();
+
+        try
+        {
+            await action();
+            await Task.Delay(150); // give the device a beat before re-reading its state
+            var info = await SlideClient.GetInfoAsync(Connection);
+            ApplyInfo(info);
+            _lastInfoJson = JsonSerializer.Serialize(info, JsonOptions);
+        }
+        catch (SlideApiException ex)
+        {
+            _error = ex.Message;
+            _device!.LastPollSucceeded = false;
+            _device.LastError = ex.Message;
+        }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            // Rejected locally before anything was sent to the device (e.g. motor
+            // current above SlideMotorConfig's limits) - not a device communication
+            // failure, so don't touch LastPollSucceeded/LastError.
+            _error = ex.Message;
+        }
+        finally
+        {
+            await PersistStateAsync();
+            _busy = false;
+        }
+    }
+
+    private void ApplyInfo(SlideInfo info)
+    {
+        _device!.LastKnownPosition = info.Position;
+        _device.LastKnownTouchGo = info.TouchGo;
+        _device.MacAddress ??= info.Mac;
+        _device.BoardRevision ??= info.BoardRevision;
+        _device.CurtainType ??= info.CurtainType;
+        _device.LastPollSucceeded = true;
+        _device.LastError = null;
+        _device.LastSeenUtc = DateTimeOffset.UtcNow;
+        _positionPercent = (int)Math.Round((info.Position ?? 0) * 100);
+    }
+
+    private Task PersistStateAsync() => Repository.UpdateAsync(_device!);
+
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+}
