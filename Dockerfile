@@ -11,6 +11,7 @@ COPY src/SlideControl.Web/SlideControl.Web.csproj src/SlideControl.Web/
 RUN dotnet restore src/SlideControl.Web/SlideControl.Web.csproj
 
 COPY src/ src/
+COPY openapi.yaml openapi.yaml
 # No --no-restore: the stub-only restore above (deliberately run before the full
 # COPY, for Docker layer caching of NuGet packages) produces an incomplete static
 # web assets manifest - it doesn't yet see the real wwwroot/source tree, so it

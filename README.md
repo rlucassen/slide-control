@@ -38,7 +38,8 @@ documents all 57 RPC endpoints the firmware registers (found via its own
 confident each one is (confirmed by observing real traffic vs. inferred from the
 firmware's own introspection vs. an educated guess from a field name). This app
 itself only calls 12 of them (tagged `slide-control-app` in the spec); the rest
-are documented for completeness, not because anything here uses them.
+are documented for completeness, not because anything here uses them. Also
+browsable in-app at `/api-docs`.
 
 ## Building and deploying
 
