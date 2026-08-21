@@ -1,9 +1,16 @@
 # Slide Control
 
 A self-hosted web UI for [ROBBshop](https://www.robbshop.nl/) "Slide" curtain motors
-(made by Innovation in Motion), written in C#/.NET so it's easy to maintain yourself.
+(made by Innovation in Motion), written in C#/.NET so it's easy to maintain myself.
 Runs as a single Docker container, talks directly to your Slide devices over their
 local HTTP API — no cloud account involved.
+
+## Reason
+
+The original Slide webapp doesn't work very well, connecting to the network works, but 
+actually calibrating and setting it up doesn't work for me. So I setup a local docker 
+container to do calibrations and config changes since re-calibration is often needed for 
+this device.
 
 ## Features
 
